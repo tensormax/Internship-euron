@@ -12,14 +12,16 @@ agentx/
 │   ├── config.py                   # Settings from .env
 │   ├── api/
 │   │   ├── routes/
-│   │   │   ├── tasks.py            # POST /tasks, GET /tasks/{id}
-│   │   │   ├── agents.py           # GET/POST /agents
-│   │   │   └── logs.py             # GET /logs/{task_id}
+│   │   │   ├── tasks.py            # POST /tasks, POST /tasks/upload, GET /tasks/{id}
+│   │   │   ├── agents.py           # GET/POST/DELETE /agents
+│   │   │   ├── logs.py             # GET /logs/{task_id}
+│   │   │   └── conversations.py    # Postgres-backed /conversations routes
 │   │   └── schemas.py              # Pydantic models
 │   ├── orchestrator/
 │   │   ├── graph.py                # LangGraph StateGraph / run_workflow
 │   │   ├── state.py                # AgentState
-│   │   └── router.py               # select_next_agent
+│   │   ├── router.py               # select_next_agent
+│   │   └── synthesis.py            # final-answer synthesis + fallback
 │   ├── agents/
 │   │   ├── base.py                 # LegalAgent base class
 │   │   ├── contract_review.py
@@ -35,26 +37,38 @@ agentx/
 │   │       └── faiss_store.py      # optional vector memory
 │   ├── llm/
 │   │   └── client.py               # OpenRouter client + retry/backoff
+│   ├── ingestion/
+│   │   └── pdf.py                  # in-memory PDF text extraction
 │   ├── services/
-│   │   └── task_runner.py          # async task execution & log querying
+│   │   ├── task_runner.py          # async task execution & log querying
+│   │   └── history_service.py      # optional Postgres chat history
+│   ├── db/
+│   │   └── models.py               # conversation/message tables
 │   ├── core/
 │   │   ├── logging.py
 │   │   ├── exceptions.py
 │   │   └── security.py
 │   └── models/
-│       └── db_models.py
+│       └── db_models.py            # optional future task/log persistence
 ├── tests/
 │   ├── test_api/
 │   ├── test_agents/
+│   ├── test_ingestion/
+│   ├── test_memory/
 │   ├── test_orchestrator/
 │   └── conftest.py
 ├── scripts/
-│   └── seed_agents.py
+│   ├── seed_agents.py
+│   ├── demo.py
+│   └── test_memory.py
+├── web/                            # legacy zero-build UI
+├── frontend/                       # Next.js static export
 ├── docker/
 │   ├── Dockerfile
 │   └── docker-compose.yml
 ├── docs/
 ├── .env.example
+├── requirements.txt
 ├── pyproject.toml
 └── README.md
 ```
