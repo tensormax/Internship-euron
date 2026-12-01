@@ -14,9 +14,12 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       MEMORY_TTL_SECONDS: ${MEMORY_TTL_SECONDS:-0}
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://agentx:agentx@postgres:5432/agentx}
+    # Postgres is optional: without the profile the API starts in in-memory
+    # mode (or Redis when its profile is enabled) and does not wait for it.
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
     restart: unless-stopped
 
   # Optional backing services: `docker compose --profile redis up`
@@ -28,9 +31,11 @@ services:
     volumes:
       - redis_data:/data
 
-  # Persistent Postgres store for chat/session history.
+  # Optional persistent Postgres store for chat history:
+  # `docker compose ... --profile postgres up --build`
   postgres:
     image: postgres:16-alpine
+    profiles: ["postgres"]
     environment:
       POSTGRES_USER: agentx
       POSTGRES_PASSWORD: agentx
