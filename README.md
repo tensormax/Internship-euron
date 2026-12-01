@@ -2,250 +2,260 @@
 
 Specialised legal AI agents collaborating through dynamic, context-aware
 workflows. Built with **Python 3.12, FastAPI, LangGraph, LangChain, and
-OpenRouter** (OpenAI-compatible API).
+OpenRouter** (an OpenAI-compatible API).
 
 > Educational demo only — outputs are not legal advice.
 
-## Layout
-
-```
-app/
-  main.py                 FastAPI app, lifespan startup wiring, /health
-  config.py               Pydantic settings loaded from .env
-  api/                    Routes (/tasks, /agents, /logs, /conversations) + schemas
-  agents/                 LegalAgent base, 3 concrete agents, AgentManager
-  memory/                 MemoryStore interface + pluggable backends
-  llm/client.py           OpenRouter client with retry/backoff + fallback
-  orchestrator/           LangGraph state, content-aware router, workflow graph
-  services/task_runner.py Async submit/poll/log service
-  services/history_service.py PostgreSQL chat-history persistence
-  db/models.py            SQLAlchemy conversation/message tables
-  core/                   Structured logging, exceptions, auth/rate limiting
-scripts/                  seed_agents.py, demo.py, test_memory.py
-web/                      Zero-build browser demo (HTML/CSS/JS)
-tests/                    Agent, orchestrator and API tests (LLM mocked)
-docker/                   Dockerfile + compose with optional Redis/Postgres
-docs/                     Eight-stage build specification
-```
-
 ## Quick start
 
+Run these commands from the repository root. All application code lives in
+`agentx/`.
+
 ```bash
-uv sync                    # or: pip install -r requirements.txt
-cp .env.example .env       # add OPENROUTER_API_KEY to use a real model
+cd agentx
+python -m venv .venv
+
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+cp .env.example .env        # PowerShell: Copy-Item .env.example .env
 uvicorn app.main:app --reload
 ```
 
-An empty `OPENROUTER_API_KEY` and `OPENROUTER_FALLBACK_API_KEY` run in
-**offline fallback mode**: agents return deterministic placeholder analysis
-instead of calling the network. This keeps the demo and the test suite usable
-without credentials.
+Open:
 
-To protect against exhausted credits, add a second OpenRouter key to `.env` as
-`OPENROUTER_FALLBACK_API_KEY=...`. The app always tries `OPENROUTER_API_KEY`
-first and switches to the fallback automatically on authentication, credit,
-rate-limit, or transient network failures. Restart the server (or recreate the
-Docker container) after changing `.env`.
+- API docs: <http://localhost:8000/docs>
+- Next.js workspace: <http://localhost:8000/>
+- Legacy zero-build demo: <http://localhost:8000/ui/>
+- Health: <http://localhost:8000/health>
 
-## LangSmith tracing (optional)
+With both OpenRouter keys empty, the app runs in **offline fallback mode**:
+agents return deterministic placeholder analysis instead of calling the network.
+The test suite always runs in this mode.
 
-Tracing is **opt-in** because a trace records the legal prompt, uploaded document
-text, and model output. Add these values to `.env` (the LangSmith key goes under
-**`LANGSMITH_API_KEY`**, not an OpenRouter variable):
+## Layout
 
-```dotenv
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<your-langsmith-api-key>
-
-# Recommended: create the agent once in LangSmith, then set BOTH values.
-LANGSMITH_AGENT_ID=<your-agent-id>
-LANGSMITH_AGENT_ENVIRONMENT=local   # local|development|staging|production
-# LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com  # non-US accounts only
+```text
+.
+├── README.md
+├── LICENSE
+└── agentx/
+    ├── app/
+    │   ├── main.py                  FastAPI entrypoint, lifespan, /health, UI mounts
+    │   ├── config.py                Pydantic settings from .env
+    │   ├── api/
+    │   │   ├── routes/
+    │   │   │   ├── tasks.py         POST /tasks, POST /tasks/upload, GET /tasks/{id}
+    │   │   │   ├── agents.py        GET/POST/DELETE /agents
+    │   │   │   ├── logs.py          GET /logs/{task_id}
+    │   │   │   └── conversations.py Postgres-backed /conversations routes
+    │   │   └── schemas.py           Shared Pydantic request/response models
+    │   ├── agents/
+    │   │   ├── base.py              LegalAgent base class, prompt and memory helpers
+    │   │   ├── contract_review.py
+    │   │   ├── case_analysis.py
+    │   │   ├── risk_analysis.py
+    │   │   └── registry.py          AgentManager used by the orchestrator
+    │   ├── orchestrator/
+    │   │   ├── graph.py             LangGraph StateGraph, timeout, atomic rebuild
+    │   │   ├── router.py            Target-agent and keyword routing
+    │   │   ├── state.py             AgentState TypedDict
+    │   │   └── synthesis.py         Final answer synthesis + offline fallback
+    │   ├── memory/
+    │   │   ├── store.py             MemoryStore interface + backend factory
+    │   │   └── backends/            in-memory, Redis, Postgres/FAISS stubs
+    │   ├── llm/client.py            OpenRouter client, retry, fallback key
+    │   ├── ingestion/pdf.py         In-memory PDF text extraction
+    │   ├── services/
+    │   │   ├── task_runner.py       Async submission, polling, task logs
+    │   │   └── history_service.py   Optional Postgres chat history
+    │   ├── db/models.py             Conversation/Message SQLAlchemy models
+    │   ├── models/db_models.py      Optional future task/log persistence models
+    │   └── core/                    Logging, exceptions, auth/rate limiting
+    ├── scripts/
+    │   ├── seed_agents.py           Register the three built-in agents
+    │   ├── demo.py                  Submit a query and print agent hand-offs
+    │   └── test_memory.py           Memory-store smoke test
+    ├── web/                         Legacy zero-build UI (HTML/CSS/JS)
+    ├── frontend/                    Next.js static-export workspace
+    ├── tests/                       Offline agent, API, memory and orchestrator tests
+    ├── docs/                        Eight-stage build specification
+    ├── docker/
+    │   ├── Dockerfile               Multi-stage frontend + Python image
+    │   └── docker-compose.yml       API, optional Redis, optional Postgres
+    ├── requirements.txt             Pinned Python dependencies
+    ├── pyproject.toml               Project metadata and matching dependencies
+    ├── uv.lock
+    └── .env.example
 ```
 
-Restart the API/Docker container, then run one workflow. `/health` reports
-`"tracing_status": "enabled"`. In LangSmith, open your agent, choose the matching
-environment, and you will see an `AgentX workflow` root trace with nested
-`AgentX LLM` spans containing each OpenRouter chat completion. These spans are
-produced by `wrap_openai` and the `@traceable` workflow root, so direct OpenAI
-SDK calls are captured too.
+## Architecture
 
-If you do not use agent addressing, leave `LANGSMITH_AGENT_ID` and
-`LANGSMITH_AGENT_ENVIRONMENT` empty and traces go to the default project.
-Do not set `LANGSMITH_PROJECT`, `LANGCHAIN_PROJECT`, or `LANGCHAIN_SESSION` while
-using agent addressing — they create conflicting destinations. Offline tests
-force `LANGSMITH_TRACING=false`, so the suite never sends traces.
+```mermaid
+flowchart LR
+    Client["Client / Next.js UI"] --> API["FastAPI REST API"]
+    API --> Runner["TaskRunner\nbackground tasks"]
+    Runner --> Orch["LangGraph Orchestrator"]
+    Orch --> Agents["Contract / Case / Risk Agents"]
+    Agents --> Memory["Memory Store\nin-memory or Redis"]
+    Agents --> LLM["OpenRouter\nvia OpenAI-compatible SDK"]
+    Orch --> Logs["Structured task logs"]
+    API --> History["Postgres chat history\noptional"]
+```
 
-Interactive API docs: <http://localhost:8000/docs>
+A task is accepted immediately (`202`), executed in a background thread so the
+event loop stays responsive, and tracked by `task_id`. The orchestrator routes to
+one specialist first, optionally hands off to risk analysis when the first agent
+flags risk, persists each agent report under a shared workflow key, and finally
+synthesises the reports into one `final_answer`.
+
+## Spec compliance
+
+The IDs below follow the requirement order used for this submission.
+
+| ID | Requirement | Implemented by |
+|---|---|---|
+| FR1 | REST API for tasks, status, agents and logs | `app/api/routes/tasks.py`, `agents.py`, `logs.py`; Pydantic models in `app/api/schemas.py` |
+| FR2 | LangGraph orchestrator and stateful workflow | `app/orchestrator/graph.py`, `state.py`, `router.py`, `synthesis.py` |
+| FR3 | Specialised contract, case and risk agents | `app/agents/contract_review.py`, `case_analysis.py`, `risk_analysis.py` |
+| FR4 | Add/remove agents without downtime | `POST /agents`, `DELETE /agents/{agent_id}`, atomic graph rebuild in `app/api/routes/agents.py` and `app/orchestrator/graph.py` |
+| FR5 | Agent memory and prior-context recall | `app/memory/store.py`, `app/memory/backends/`, memory helpers in `app/agents/base.py` |
+| FR6 | Logging and traceability | `app/core/logging.py`, orchestrator node events, `GET /logs/{task_id}` |
+| FR7 | Concurrency | Background tasks + `asyncio.to_thread` in `app/services/task_runner.py`, thread-safe task/log stores, concurrent API tests |
+| NFR1 | Authentication | `app/core/security.py`; set `API_AUTH_TOKEN`, then send `Authorization: Bearer <token>` or `X-API-Key: <token>` |
+| NFR2 | Rate limiting | SlowAPI limiter in `app/core/security.py`, applied to `POST /tasks` and `POST /tasks/upload`; `RATE_LIMIT_PER_MINUTE` |
+| NFR3 | Docker deployment | `docker/Dockerfile`, `docker/docker-compose.yml` |
+| NFR4 | Open-source documentation and license | This README, `LICENSE`, `docs/`, `frontend/README.md` |
+| NFR5 | Offline tests and resilient fallbacks | `tests/conftest.py`, `pytest`, deterministic LLM fallback, optional history/Redis health reporting |
 
 ## API
 
+All `/tasks`, `/agents`, `/logs` and `/conversations` routes require the
+configured auth token when `API_AUTH_TOKEN` is non-empty. `/health`, `/docs`,
+`/redoc`, `/openapi.json`, `/` and `/ui/` stay open.
+
 ```bash
-# Submit a task (returns immediately with a task_id)
+# If API_AUTH_TOKEN is set, add one of these headers to API calls:
+-H "Authorization: Bearer $AGENTX_TOKEN"
+-H "X-API-Key: $AGENTX_TOKEN"
+```
+
+### Endpoints
+
+| Method | Path | Purpose | Notes |
+|---|---|---|---|
+| `GET` | `/health` | Liveness plus memory/history/tracing status | No auth |
+| `GET` | `/docs` | Swagger UI | No auth |
+| `GET` | `/redoc` | ReDoc UI | No auth |
+| `GET` | `/openapi.json` | OpenAPI schema | No auth |
+| `GET` | `/` | Next.js workspace when `frontend/out` exists; otherwise redirects to `/ui/` | No auth |
+| `GET` | `/ui/` | Legacy zero-build demo | No auth |
+| `POST` | `/tasks` | Submit a JSON task; returns `202` with `task_id` | Rate limited |
+| `POST` | `/tasks/upload` | Submit a PDF plus optional `query`/`document_text`; returns `202` | Rate limited, max 10 MiB |
+| `GET` | `/tasks/{task_id}` | Poll status and output | `404` for unknown ids |
+| `GET` | `/logs/{task_id}` | Read structured agent hand-off logs | Unknown ids return an empty log list |
+| `GET` | `/agents` | List registered agents | |
+| `POST` | `/agents` | Register a new agent and rebuild the graph | `201`; `400` unknown type; `409` duplicate |
+| `DELETE` | `/agents/{agent_id}` | Remove an agent and rebuild the graph | `204`; `404` unknown; `409` last agent |
+| `POST` | `/conversations` | Create a chat conversation | `201`; `503` when history is disabled |
+| `GET` | `/conversations?limit=20` | List conversations, newest first | `503` when history is disabled |
+| `GET` | `/conversations/{conversation_id}/messages` | List messages for a conversation | `404` unknown; `503` when disabled |
+
+Task status values are `received`, `processing`, `complete`, `failed` and
+`timeout`. A timeout returns the output collected before the deadline plus an
+error message.
+
+### Submit and poll a task
+
+```bash
 curl -X POST http://localhost:8000/tasks \
   -H 'Content-Type: application/json' \
-  -d '{"input_data": {"query": "Analyze contract X for risks"}, "metadata": {}}'
+  -d '{"input_data": {"query": "Analyze contract X for risks"}}'
 
-# Submit a PDF (text is extracted in memory; plain-text tasks above still work)
-curl -X POST http://localhost:8000/tasks/upload \
-  -F 'file=@contract.pdf;type=application/pdf' \
-  -F 'query=Review this agreement for risks'
-
-# Add pasted legal text alongside the PDF (or omit the file and use /tasks)
-curl -X POST http://localhost:8000/tasks/upload \
-  -F 'file=@contract.pdf;type=application/pdf' \
-  -F 'document_text=The supplier shall indemnify all losses.'
-
-# Poll the result
 curl http://localhost:8000/tasks/{task_id}
-
-# Read the full agent hand-off trace
 curl http://localhost:8000/logs/{task_id}
-
-# Chat history (requires DATABASE_URL; see below)
-curl -X POST http://localhost:8000/conversations \
-  -H 'Content-Type: application/json' -d '{}'
-curl http://localhost:8000/conversations
-curl http://localhost:8000/conversations/{conversation_id}/messages
-
-# Attach a task to a conversation so prompt + response are persisted
-curl -X POST http://localhost:8000/tasks \
-  -H 'Content-Type: application/json' \
-  -d '{"conversation_id":"{conversation_id}","input_data":{"query":"Analyze contract X"}}'
-curl -X POST http://localhost:8000/tasks/upload \
-  -F 'file=@contract.pdf;type=application/pdf' \
-  -F 'query=Review this agreement' \
-  -F 'conversation_id={conversation_id}'
-
-# Registry / health
-curl http://localhost:8000/agents
-curl http://localhost:8000/health
 ```
 
 Example completed `output_data`:
 
 ```json
 {
-  "contract_review": {"agent": "contract_review", "analysis": "...", "needs_risk_analysis": true},
-  "risk_analysis":   {"agent": "risk_analysis", "analysis": "...", "risk_level": "high"},
-  "final_answer":    "One coherent answer combining both specialist reports ..."
+  "contract_review": {
+    "agent": "contract_review",
+    "analysis": "...",
+    "needs_risk_analysis": true
+  },
+  "risk_analysis": {
+    "agent": "risk_analysis",
+    "analysis": "...",
+    "risk_level": "high"
+  },
+  "final_answer": "One coherent answer combining both specialist reports ..."
 }
 ```
 
-## Frontend (Next.js / React)
+### Target a registered agent
 
-A dedicated Next.js app lives in `frontend/`. The provided workspace UI is
-attached there (`frontend/app/`, `frontend/components/`, `frontend/lib/`), with
-static assets in `frontend/public/` (full details in `frontend/README.md`). Run
-`npm.cmd run build` there to create `frontend/out/`; FastAPI serves that static
-export at `/` when it exists. The legacy zero-build demo stays available at
-`/ui/`. The Docker build produces the frontend automatically. No agent,
-workflow, or memory logic was changed for this integration.
+A task can run one specific registered agent by putting its id in
+`metadata.agent_id` or `input_data.agent_id`. Unknown ids fall back to normal
+keyword routing.
 
-The workspace is intentionally single-view: a compact left sidebar with
-AI Workspace and RECENT chat history, and one clean main panel for prompts,
-PDF attachments, and agent responses. Quick-start cards only fill the prompt
-box; they never call separate endpoints.
+```bash
+curl -X POST http://localhost:8000/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"metadata": {"agent_id": "risk_analysis"}, "input_data": {"query": "Assess exposure"}}'
+```
 
-The workspace's **RECENT** sidebar is now backed by the chat-history API.
-Clicking a recent item loads its messages into the main chat view and highlights
-it; either `+` button starts a fresh thread. Submitting a prompt or PDF creates
-a conversation when needed, adds it to the top of **RECENT**, and stores the
-active conversation id in `localStorage` so it survives reloads.
+### Add and remove agents
 
-Attaching a PDF stages it in a compact chip above the composer showing the
-filename and extraction status/page count, with an `×` button to remove it
-before sending. `Enter` submits the prompt (or staged PDF) and `Shift + Enter`
-adds a newline; duplicate submissions are blocked while the non-streaming
-workflow runs. Assistant responses are rendered as GitHub-flavoured Markdown
-(headings, lists, bold/italic, code blocks and tables) inside a width-safe chat
-container.
+```bash
+curl -X POST http://localhost:8000/agents \
+  -H 'Content-Type: application/json' \
+  -d '{"agent_id": "risk_analysis_2", "agent_type": "risk_analysis", "description": "Second risk reviewer"}'
 
-## Chat history (PostgreSQL)
+curl http://localhost:8000/agents
+
+curl -X DELETE http://localhost:8000/agents/risk_analysis_2
+```
+
+The graph is rebuilt atomically after each change. Tasks already in flight keep
+the graph captured when they were submitted; new tasks see the updated registry.
+The last remaining agent cannot be removed.
+
+### PDF upload
+
+```bash
+curl -X POST http://localhost:8000/tasks/upload \
+  -F 'file=@contract.pdf;type=application/pdf' \
+  -F 'query=Review this agreement for risks' \
+  -F 'document_text=The supplier shall indemnify all losses.'
+```
+
+`app/ingestion/pdf.py` extracts text in memory with pypdf. Empty files, non-PDF
+data, encrypted PDFs, files over 10 MiB, and image-only PDFs with no extractable
+text return `400`.
+
+### Chat history
 
 Set `DATABASE_URL` to enable persistent conversations; an empty value disables
-history and leaves the existing `/tasks` endpoints and offline tests unchanged.
-On startup the app creates the `conversations` and `messages` tables, and
-`/health` reports `history_status` (`enabled` or `disabled`). If Postgres is
-unreachable, history endpoints return `503` rather than breaking task
-submission.
-
-The API exposes:
-
-| Endpoint | Purpose |
-|---|---|
-| `POST /conversations` | Create a conversation (`title`, `matter_id` optional) |
-| `GET /conversations?limit=20` | Recent conversations, newest `updated_at` first |
-| `GET /conversations/{id}/messages` | All messages for a conversation |
-
-`POST /tasks` and `POST /tasks/upload` accept a top-level `conversation_id`
-(legacy `metadata.conversation_id` is also supported). The user prompt is saved
-immediately and the aggregated agent response plus `agent_trace` is saved when
-the workflow completes. The first user message generates a concise title from
-the prompt using deterministic local logic — no extra LLM call.
-
-> Windows note: `psycopg`'s async driver needs a selector event loop. The
-> Docker/WSL path works as-is; for local `uvicorn` on Windows, set
-> `asyncio.WindowsSelectorEventLoopPolicy()` in your launcher before starting
-> the server. Offline tests handle this automatically.
-
-## PDF ingestion
-
-`POST /tasks/upload` accepts a multipart `file` plus optional `query` and
-`document_text` (pasted legal text). `app/ingestion/pdf.py` reads the bytes with
-`io.BytesIO`, extracts text per page with pypdf, collapses whitespace, and the
-endpoint appends any pasted text. The combined text is stored as the single
-`document_text` value placed in the LangGraph state and each agent's prompt, so
-routing and delegation use the document even when the question is short. The
-`202` response includes `document` metadata (sources and character count) that
-the UI uses to show extraction status. Plain-text `POST /tasks` also accepts
-`input_data.document_text` for pasted-only submissions. Uploads also accept a
-`conversation_id` form field, so the user turn and final response are saved in
-Postgres chat history.
-
-Clear 400 errors are returned for empty files, non-PDF data, password-protected
-PDFs, unreadable files, oversized uploads (>10 MiB) and image-only/scanned PDFs
-with no extractable text (those need OCR first). Plain-text `POST /tasks` is
-unchanged.
-
-With the server running, open the Next.js workspace at
-**http://localhost:8000/** (and the legacy browser demo at
-**http://localhost:8000/ui/**). Both accept a question and/or a PDF and show the
-synthesised answer; the UI also displays saved conversations and agent
-hand-offs. If `API_AUTH_TOKEN` is set, enter it in the legacy demo's "API key"
-section.
-
-You can also use the terminal demo helper:
+history while leaving task endpoints unchanged. On startup the app creates the
+`conversations` and `messages` tables. If Postgres is unreachable,
+`/health` reports history as disabled and conversation routes return `503`
+instead of breaking task submission.
 
 ```bash
-uvicorn app.main:app --reload                       # terminal 1
-python scripts/demo.py "Analyze contract X for risks"  # terminal 2
+curl -X POST http://localhost:8000/conversations \
+  -H 'Content-Type: application/json' -d '{}'
+
+curl http://localhost:8000/conversations
+curl http://localhost:8000/conversations/{conversation_id}/messages
 ```
 
-No server? Run the same workflow in-process:
-
-```bash
-python scripts/demo.py --local "Analyze contract X for risks"
-```
-
-If `API_AUTH_TOKEN` is set, pass it to the demo with `AGENTX_TOKEN=<token>`.
-
-## How a task flows
-
-1. `POST /tasks` → `TaskRunner.submit()` stores status `received`, saves the user turn to Postgres
-when a `conversation_id` is supplied, and starts the
-   workflow in a background task (no LLM work in the request handler).
-2. `Orchestrator.run()` builds the LangGraph state and calls `select_next_agent`.
-3. Each node calls a registry-resolved agent's `process_input()`, persists its
-   output into `MemoryStore` under both the agent and a shared `workflow` key,
-   and emits a structured log event.
-4. The router delegates from `contract_review` to `risk_analysis` when risky
-   clauses are detected; otherwise the graph terminates after one agent.
-5. `final_answer` synthesises the specialist reports into one client-facing
-   answer (with a useful fallback when the LLM is unavailable).
-6. The final answer and `agent_trace` are saved to the same Postgres
-   conversation, and `GET /tasks/{id}`/`GET /logs/{id}` poll status and the full
-   trace.
+Pass a top-level `conversation_id` to `POST /tasks` or `POST /tasks/upload` to
+persist the user prompt, final answer and agent trace in that conversation.
 
 ## Configuration
 
@@ -253,113 +263,133 @@ All variables are documented in `.env.example`. Notable ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OPENROUTER_API_KEY` | empty | Primary OpenRouter credentials; empty = fallback mode |
-| `OPENROUTER_FALLBACK_API_KEY` | empty | Secondary key used automatically if the primary fails |
+| `OPENROUTER_API_KEY` | empty | Primary OpenRouter credential; empty = offline fallback |
+| `OPENROUTER_FALLBACK_API_KEY` | empty | Used automatically if the primary key fails |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI-compatible endpoint |
 | `OPENROUTER_MODEL` | `openai/gpt-4o-mini` | Any OpenRouter model id |
-| `LANGSMITH_TRACING` | `false` | Opt-in flag for sending workflow/LLM traces |
+| `LLM_TIMEOUT_SECONDS` | `30` | Per-LLM-call timeout |
+| `LLM_MAX_RETRIES` | `3` | Retry/backoff attempts |
+| `WORKFLOW_TIMEOUT_SECONDS` | `120` | Stop between graph nodes and return partial output |
+| `LANGSMITH_TRACING` | `false` | Opt-in LangSmith tracing |
 | `LANGSMITH_API_KEY` | empty | LangSmith credential; never logged or returned |
-| `LANGSMITH_AGENT_ID` | empty | Optional agent destination (requires environment too) |
+| `LANGSMITH_AGENT_ID` | empty | Optional LangSmith agent destination |
 | `LANGSMITH_AGENT_ENVIRONMENT` | empty | `local`, `development`, `staging`, or `production` |
-| `LANGSMITH_ENDPOINT` | empty | Regional API URL for non-US LangSmith accounts |
-| `LANGSMITH_WORKSPACE_ID` | empty | Optional workspace identifier |
 | `MEMORY_BACKEND` | `in_memory` | `in_memory`, `redis` (implemented); `postgres`, `faiss` (stubs) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL |
-| `MEMORY_TTL_SECONDS` | `0` | Redis record TTL in seconds; `0` = never expire |
-| `DATABASE_URL` | empty locally | Postgres chat-history connection; empty = history disabled |
-| `API_AUTH_TOKEN` | empty | Empty = open dev mode; set to require bearer/API-key auth |
-| `RATE_LIMIT_PER_MINUTE` | `120` | Per-client limit on `POST /tasks` |
-| `LOG_LEVEL` | `INFO` | Root log level (task traces are captured regardless) |
+| `DATABASE_URL` | empty locally | Postgres chat history; empty = disabled |
+| `API_AUTH_TOKEN` | empty | Empty = open dev mode; set to require auth |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Per-client limit on task submissions |
+| `LOG_LEVEL` | `INFO` | Root log level; task traces are captured regardless |
+
+### LangSmith tracing
+
+Tracing is opt-in because traces contain legal prompts, uploaded document text
+and model output. To enable it, set `LANGSMITH_TRACING=true` and
+`LANGSMITH_API_KEY=<your-key>` in `.env`. Optionally set
+`LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT`; when using agent
+addressing, do not also set `LANGSMITH_PROJECT`, `LANGCHAIN_PROJECT` or
+`LANGCHAIN_SESSION`. The workflow root is traced with `@traceable`, and direct
+OpenAI SDK calls are wrapped with `wrap_openai`.
+
+## Frontend
+
+`frontend/` is a Next.js static export. Build it with:
+
+```bash
+cd agentx/frontend
+npm ci
+npm run build
+```
+
+FastAPI serves `frontend/out/` at `/` when it exists; otherwise `/` redirects to
+the committed legacy demo at `/ui/`. The Docker image builds the frontend
+automatically. See `frontend/README.md` for details.
 
 ## Tests
 
 ```bash
-.venv\Scripts\python.exe -m pytest -q      # Windows
-python -m pytest -q                        # macOS/Linux
+cd agentx
+python -m pytest -q
 ```
 
-Tests mock the LLM call, so they never spend API credits. They cover a single
-agent's memory recall, the router's delegation decision, the full API
-round-trip including concurrent submissions and retrieval of hand-off logs,
-in-memory PDF extraction (including encrypted/empty-file failures), chat-history
-title generation and disabled-history behaviour, and the Redis backend using a
-fake client. With live services you can also enable integration tests via
-`REDIS_INTEGRATION=1 python -m pytest -q` and
-`POSTGRES_INTEGRATION=1 python -m pytest -q` (the LLM remains mocked).
+On Windows with the local virtualenv:
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+```
+
+The suite is fully offline: `tests/conftest.py` clears API keys, disables
+LangSmith and Postgres, and mocks the LLM. Live-service tests are opt-in with
+`REDIS_INTEGRATION=1` and `POSTGRES_INTEGRATION=1`; the LLM remains mocked.
 
 ## Docker
 
+Run from `agentx/`:
+
 ```bash
-docker compose -f docker/docker-compose.yml up --build   # API + Postgres history
-# add Redis-backed memory:
+docker compose -f docker/docker-compose.yml up --build
+```
+
+This starts only the API by default, using in-memory memory. Postgres is
+optional and will not block startup:
+
+```bash
+# In-memory memory + Postgres chat history
+docker compose -f docker/docker-compose.yml --profile postgres up --build
+
+# Redis-backed memory
 MEMORY_BACKEND=redis docker compose -f docker/docker-compose.yml --profile redis up --build
 ```
 
-On Windows PowerShell, set the variable first:
-```powershell
-$env:MEMORY_BACKEND="redis"
-docker compose -f docker/docker-compose.yml --profile redis up -d --build
-```
-
-The image installs from `docker/wheelhouse/` when Linux wheels are present, so
-builds stay fast/offline; otherwise it falls back to the package index.
-Compose reads `../.env` when present; otherwise the app runs in fallback mode.
-Redis is a working memory backend; Postgres provides chat history (not the
-memory-store interface). FAISS and the Postgres memory backend remain structural
-stubs.
-
-## Using Postgres chat history
-
-Compose starts Postgres and points `DATABASE_URL` at the `postgres` service, so
-the Next.js workspace can list and reload conversations. Data is kept in the
-`docker_postgres_data` volume. Check the live status with:
+On Windows PowerShell:
 
 ```powershell
-curl.exe http://localhost:8000/health
-# {"status":"ok","memory_backend":"redis","memory_status":"ok","history_status":"enabled","tracing_status":"disabled"}
+$env:MEMORY_BACKEND = "redis"
+docker compose -f docker/docker-compose.yml --profile redis up --build
 ```
 
-For local uvicorn runs, leave `DATABASE_URL` empty to keep history disabled, or
-set it to a local Postgres DSN such as
-`postgresql+psycopg://agentx:agentx@localhost:5432/agentx`.
+Compose reads `agentx/.env` when present; without it the API runs in offline
+fallback mode. The image installs the pinned root `requirements.txt` from PyPI
+and serves the built Next.js export from the same container on port `8000`.
+Redis data and Postgres data use named volumes.
 
-## Using Redis memory
+## Demo scripts
 
-```powershell
-$env:MEMORY_BACKEND="redis"
-docker compose -f docker/docker-compose.yml --profile redis up -d --build
-curl.exe http://localhost:8000/health   # {"memory_backend":"redis"}
+```bash
+cd agentx
+
+# Requires a running API
+python scripts/demo.py "Analyze contract X for risks"
+
+# No server required
+python scripts/demo.py --local "Analyze contract X for risks"
+
+# Memory contract smoke test
+python scripts/test_memory.py
 ```
 
-Redis data is kept in the `docker_redis_data` volume, so memory survives
-container restarts. Set `MEMORY_TTL_SECONDS` to a positive value to expire old
-context automatically. Connection failures raise `MemoryStoreUnavailable` with
-a clear message rather than crashing on import.
-
-`/health` includes a live `memory_status` field for the Redis backend, so a
-broken Redis connection is visible without shell access:
-
-```powershell
-curl.exe http://localhost:8000/health
-# {"status":"ok","environment":"prod","memory_backend":"redis","memory_status":"ok","history_status":"enabled","tracing_status":"disabled"}
-```
-
-**Container networking note:** Redis runs in a *separate* container. From your
-host, `redis-cli -h 127.0.0.1 -p 6379 ping` works because the port is published.
-Inside the `agentx` container, `127.0.0.1` means the `agentx` container itself,
-so use the Compose service name instead — and note that `redis-cli` is not
-installed in the app image:
-
-```powershell
-docker compose -f docker/docker-compose.yml exec agentx python -c "from app.memory.store import create_memory_store; print('redis ping:', create_memory_store().ping())"
-# redis ping: True
-```
-
-To use `redis-cli` itself, run it in the Redis container:
-`docker compose -f docker/docker-compose.yml exec redis redis-cli ping`.
+Set `AGENTX_TOKEN` when auth is enabled. Set `AGENTX_URL` to point the demo at a
+non-default server URL.
 
 ## Build stages
 
-Implemented from the eight-stage specification in `docs/`:
-config/skeleton → memory → base agent → registry → orchestrator → API →
-delegation → logging/security/testing.
+The eight-stage implementation notes are in `docs/`. They describe the
+incremental path from the FastAPI skeleton through memory, agents, the registry,
+orchestration, API integration, delegation, and logging/security/testing.
+
+## Known limitations
+
+- `PostgresMemoryStore` and `FaissMemoryStore` are structural stubs. Only the
+  in-memory and Redis `MemoryStore` backends are functional. Postgres is used
+  for optional chat history, not for agent memory.
+- The LLM provider is **OpenRouter** through its OpenAI-compatible API, not the
+  OpenAI API directly.
+- Task state and task logs are held in process and are lost on restart. Chat
+  history survives restarts when Postgres is enabled.
+- Authentication is a single shared token, and rate limiting is per process.
+- Scanned/image-only PDFs need OCR before upload; the service extracts embedded
+  text only.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 tensormax.
