@@ -12,7 +12,7 @@ from app.agents.registry import AgentManager
 from app.api.schemas import LogEntry, TaskRequest, TaskResponse, TaskStatus
 from app.core.exceptions import TaskNotFoundError
 from app.core.logging import get_logger, get_task_log_store, log_event
-from app.orchestrator.graph import run_workflow
+from app.orchestrator.graph import get_orchestrator, run_workflow
 from app.services.history_service import HistoryService
 
 logger = get_logger("services.task_runner")
@@ -29,6 +29,9 @@ class TaskRunner:
     ) -> None:
         self.manager = manager
         self._workflow_fn = workflow_fn or run_workflow
+        # Only the default workflow accepts an orchestrator override; injected
+        # fakes in tests keep the original single-argument contract.
+        self._uses_default_workflow = workflow_fn is None
         self.history_service = history_service
         self._tasks: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
@@ -50,12 +53,17 @@ class TaskRunner:
         log_event("task.submitted", task_id=task_id, query=task_request.query)
         await self._persist_prompt(task_id, task_request)
 
-        background = asyncio.create_task(self._execute(task_id, task_request))
+        # Bind the task to the graph that exists at submission time so a later
+        # agent add/remove (graph rebuild) cannot swap it mid-flight.
+        orchestrator = get_orchestrator() if self._uses_default_workflow else None
+        background = asyncio.create_task(self._execute(task_id, task_request, orchestrator))
         self._background.add(background)
         background.add_done_callback(self._background.discard)
         return task_id
 
-    async def _execute(self, task_id: str, task_request: TaskRequest) -> None:
+    async def _execute(
+        self, task_id: str, task_request: TaskRequest, orchestrator: Any | None = None
+    ) -> None:
         with self._lock:
             if task_id in self._tasks:
                 self._tasks[task_id]["status"] = TaskStatus.PROCESSING
@@ -63,19 +71,28 @@ class TaskRunner:
         try:
             # The LLM client and LangGraph graph are synchronous; offload them
             # so concurrent HTTP requests never block the event loop.
-            response = await asyncio.to_thread(
-                self._workflow_fn,
-                _with_task_id(task_request, task_id),
-            )
+            bound_request = _with_task_id(task_request, task_id)
+            if self._uses_default_workflow:
+                response = await asyncio.to_thread(
+                    self._workflow_fn,
+                    bound_request,
+                    orchestrator=orchestrator,
+                )
+            else:
+                response = await asyncio.to_thread(self._workflow_fn, bound_request)
+            try:
+                response_status = TaskStatus(response.status)
+            except ValueError:
+                response_status = TaskStatus.COMPLETE
             with self._lock:
                 self._tasks[task_id].update(
                     {
-                        "status": TaskStatus.COMPLETE,
+                        "status": response_status,
                         "output_data": response.output_data,
                         "errors": list(response.errors),
                     }
                 )
-            log_event("task.completed", task_id=task_id, status="complete")
+            log_event("task.completed", task_id=task_id, status=response_status.value)
             await self._persist_response(task_id, task_request, response.output_data)
         except Exception as exc:  # noqa: BLE001 - background failure boundary
             detail = f"{type(exc).__name__}: {exc}"

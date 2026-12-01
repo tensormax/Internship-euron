@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_MAX_RETRIES: int = 3
     LLM_MAX_TOKENS: int = 1024
+    # Stop between graph nodes after this many seconds and return partial output.
+    WORKFLOW_TIMEOUT_SECONDS: float = 120.0
 
     # --- Observability (LangSmith) ---------------------------------------
     # Tracing is opt-in: traces include legal prompts and uploaded document

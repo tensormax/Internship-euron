@@ -7,11 +7,13 @@ crash mid-workflow does not lose earlier agent output.
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 # Import config first so .env values are in os.environ before LangSmith initialises.
-from app.config import settings as _settings
+from app.config import get_settings, settings as _settings
 from langgraph.graph import END, START, StateGraph
 from langsmith import traceable
 
@@ -175,6 +177,12 @@ class Orchestrator:
         """Execute the graph as one LangSmith trace with nested LLM spans."""
 
         request = _as_request(task_request)
+        available_agents = self.manager.list_agents()
+        requested = request.metadata.get("agent_id") or request.input_data.get("agent_id")
+        target_agent = requested.strip() if isinstance(requested, str) else ""
+        if target_agent not in available_agents:
+            target_agent = ""
+
         initial: AgentState = {
             "task_id": request.task_id or "unknown-task",
             "conversation_id": request.resolved_conversation_id,
@@ -185,9 +193,11 @@ class Orchestrator:
                 "document": request.document_info,
                 "task_id": request.task_id or "unknown-task",
                 "conversation_id": request.resolved_conversation_id,
+                "target_agent": target_agent,
             },
             "document_text": request.document_text,
             "document": request.document_info,
+            "available_agents": available_agents,
             "history": [],
             "visited": [],
             "current_agent": None,
@@ -197,46 +207,75 @@ class Orchestrator:
             "final_output": {},
             "errors": [],
         }
-        result = self.graph.invoke(initial)
+
+        timeout = float(get_settings().WORKFLOW_TIMEOUT_SECONDS)
+        deadline = time.monotonic() + timeout
+        result: AgentState = initial
+        timed_out = False
+        # `values` emits the full state after each node; checking between
+        # emissions lets us stop before the next node and keep partial output.
+        for state in self.graph.stream(initial, stream_mode="values"):
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            result = state
+
         output = dict(result.get("final_output") or {})
         output["final_answer"] = synthesize_outputs(
             request.query, output, document_text=request.document_text
         )
-        log_event(
-            "orchestrator.complete",
-            task_id=initial["task_id"],
-            agents=result.get("visited", []),
-            synthesized=bool(output["final_answer"]),
-        )
+        errors = list(result.get("errors") or [])
+        if timed_out:
+            result["status"] = "timeout"
+            errors.append(
+                f"Workflow timed out after {timeout:g}s; returning partial results"
+            )
+            log_event(
+                "orchestrator.timeout",
+                task_id=initial["task_id"],
+                agents=result.get("visited", []),
+                timeout_seconds=timeout,
+            )
+        else:
+            log_event(
+                "orchestrator.complete",
+                task_id=initial["task_id"],
+                agents=result.get("visited", []),
+                synthesized=bool(output["final_answer"]),
+            )
         return AgentResponse(
             task_id=initial["task_id"],
             output_data=output,
             status=str(result.get("status", "complete")),
-            errors=list(result.get("errors") or []),
+            errors=errors,
         )
 
 
 _orchestrator: Orchestrator | None = None
+_orchestrator_lock = threading.Lock()
 
 
 def configure_orchestrator(manager: AgentManager, memory_store: MemoryStore) -> Orchestrator:
-    """Bind the app-wide orchestrator instance (called on startup)."""
+    """Atomically bind a freshly compiled orchestrator (also used on agent changes)."""
 
     global _orchestrator
-    _orchestrator = Orchestrator(manager, memory_store)
-    return _orchestrator
+    fresh = Orchestrator(manager, memory_store)
+    with _orchestrator_lock:
+        _orchestrator = fresh
+    return fresh
 
 
 def get_orchestrator() -> Orchestrator:
     """Return the app-wide instance, lazily building a dev default if needed."""
 
     global _orchestrator
-    if _orchestrator is None:
-        from scripts.seed_agents import seed_agents
+    with _orchestrator_lock:
+        if _orchestrator is None:
+            from scripts.seed_agents import seed_agents
 
-        store = create_memory_store()
-        _orchestrator = Orchestrator(seed_agents(store), store)
-    return _orchestrator
+            store = create_memory_store()
+            _orchestrator = Orchestrator(seed_agents(store), store)
+        return _orchestrator
 
 
 def run_workflow(

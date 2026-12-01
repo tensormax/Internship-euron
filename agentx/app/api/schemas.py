@@ -12,6 +12,7 @@ class TaskStatus(str, Enum):
     PROCESSING = "processing"
     COMPLETE = "complete"
     FAILED = "failed"
+    TIMEOUT = "timeout"
 
 
 class TaskRequest(BaseModel):

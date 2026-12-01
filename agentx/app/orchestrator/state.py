@@ -11,6 +11,7 @@ class AgentState(TypedDict, total=False):
     context: dict[str, Any]
     document_text: str
     document: dict[str, Any]
+    available_agents: list[str]
     history: list[dict[str, Any]]
     visited: list[str]
     current_agent: str | None
