@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import time
+from types import SimpleNamespace
+
 from langgraph.graph import END
 
 from app.agents.base import SHARED_CONTEXT_AGENT
+from app.api.schemas import AgentResponse
+from app.orchestrator import graph as graph_module
 from app.memory.backends.in_memory import InMemoryStore
 from app.orchestrator.graph import Orchestrator, run_workflow
 from app.orchestrator.router import classify_query, select_next_agent
@@ -80,3 +85,70 @@ def test_in_memory_store_roundtrip():
     assert len(records) == 1
     assert records[0].data["analysis"] == "saved"
     assert store.load_context("a", "other") == []
+
+
+def test_router_targets_registered_agent_and_never_returns_unknown_agent():
+    state = {
+        "visited": [],
+        "available_agents": ["contract_review", "custom_agent"],
+        "context": {
+            "query": "Explain the case precedent",
+            "target_agent": "custom_agent",
+        },
+    }
+    assert select_next_agent(state) == "custom_agent"
+
+    state["context"]["target_agent"] = "removed_agent"
+    assert select_next_agent(state) == "contract_review"
+
+    only_custom = {
+        "visited": [],
+        "available_agents": ["custom_agent"],
+        "context": {"query": "Analyze the contract"},
+    }
+    assert select_next_agent(only_custom) == "custom_agent"
+    assert select_next_agent(
+        {
+            "visited": ["custom_agent"],
+            "available_agents": ["custom_agent"],
+            "context": {"target_agent": "custom_agent"},
+        }
+    ) == END
+
+
+def test_timeout_returns_partial_output(manager, memory_store, mock_llm, monkeypatch):
+    first_agent = manager.get_agent("contract_review")
+    slow_agent = manager.get_agent("risk_analysis")
+    original_slow = slow_agent.process_input
+
+    def fast_process_input(context):
+        return AgentResponse(
+            task_id=str(context.get("task_id", "")),
+            output_data={
+                "agent": "contract_review",
+                "analysis": "Fast first pass",
+                "needs_risk_analysis": True,
+            },
+        )
+
+    def slow_process_input(context):
+        time.sleep(0.3)
+        return original_slow(context)
+
+    monkeypatch.setattr(first_agent, "process_input", fast_process_input)
+    monkeypatch.setattr(slow_agent, "process_input", slow_process_input)
+    monkeypatch.setattr(
+        graph_module,
+        "get_settings",
+        lambda: SimpleNamespace(WORKFLOW_TIMEOUT_SECONDS=0.05),
+    )
+
+    response = Orchestrator(manager, memory_store).run(
+        {"task_id": "g-timeout", "input_data": {"query": "Analyze contract X for risks"}}
+    )
+
+    assert response.status == "timeout"
+    assert "contract_review" in response.output_data
+    assert "risk_analysis" not in response.output_data
+    assert response.output_data["final_answer"].startswith("Mocked synthesis")
+    assert any("timed out" in error for error in response.errors)
