@@ -74,6 +74,25 @@ def test_fallback_is_reported_not_crashing(manager, monkeypatch):
     assert len(response.errors) == 1
 
 
+def test_build_prompt_renders_system_and_human_messages(manager):
+    agent = manager.get_agent("contract_review")
+    system, prompt = agent.build_prompt(
+        system_prompt="SYSTEM INSTRUCTIONS",
+        task="TASK: Review.",
+        prior="None.",
+        query="Check clause 4",
+        instructions="Give findings.",
+        context={"document_text": "Indemnity clause"},
+    )
+
+    assert system == "SYSTEM INSTRUCTIONS"
+    assert prompt.startswith("TASK: Review.")
+    assert "PRIOR FINDINGS:\nNone." in prompt
+    assert "ATTACHED DOCUMENT TEXT:\nIndemnity clause" in prompt
+    assert "REQUEST:\nCheck clause 4" in prompt
+    assert prompt.endswith("Give findings.")
+
+
 def test_llm_client_degrades_when_api_raises(monkeypatch):
     from app.config import Settings
     from app.llm import client as llm_client
