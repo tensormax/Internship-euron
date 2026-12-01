@@ -110,7 +110,10 @@ A task is accepted immediately (`202`), executed in a background thread so the
 event loop stays responsive, and tracked by `task_id`. The orchestrator routes to
 one specialist first, optionally hands off to risk analysis when the first agent
 flags risk, persists each agent report under a shared workflow key, and finally
-synthesises the reports into one `final_answer`.
+synthesises the reports into one `final_answer`. Each agent's system and human
+prompts are assembled with LangChain's `ChatPromptTemplate`; the rendered text is
+still sent through the traced `call_llm` wrapper, so retry and key fallback apply
+to every agent unchanged.
 
 ## Spec compliance
 

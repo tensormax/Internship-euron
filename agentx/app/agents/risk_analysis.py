@@ -33,17 +33,19 @@ class RiskAnalysisAgent(LegalAgent):
 
         shared = self._shared_context(conversation_id)
         prior = self.format_prior_context(self._load_memory(conversation_id) + shared)
-        prompt = (
-            "TASK: Assess legal risk using the prior findings below.\n"
-            f"PRIOR FINDINGS:\n{prior}\n\n"
-            f"{self.document_section(context)}"
-            f"ORIGINAL REQUEST:\n{query}\n\n"
-            "Respond with Risk Level, Key Drivers and Mitigation."
+        system, prompt = self.build_prompt(
+            system_prompt=SYSTEM_PROMPT,
+            task="TASK: Assess legal risk using the prior findings below.",
+            prior=prior,
+            query=query,
+            instructions="Respond with Risk Level, Key Drivers and Mitigation.",
+            context=context,
+            request_label="ORIGINAL REQUEST:",
         )
         log_event("agent.call", task_id=task_id, agent_id=self.agent_id, query=query[:120])
         analysis = call_llm(
             prompt,
-            system=SYSTEM_PROMPT,
+            system=system,
             temperature=0.1,
             max_tokens=1024,
         )

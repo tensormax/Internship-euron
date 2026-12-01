@@ -36,17 +36,18 @@ class ContractReviewAgent(LegalAgent):
         shared_memory = self._shared_context(conversation_id)
         prior = self.format_prior_context(own_memory + shared_memory)
 
-        prompt = (
-            "TASK: Review the following contract-related request.\n"
-            f"PRIOR FINDINGS:\n{prior}\n\n"
-            f"{self.document_section(context)}"
-            f"REQUEST:\n{query}\n\n"
-            "Provide Findings, Risks and Recommendations."
+        system, prompt = self.build_prompt(
+            system_prompt=SYSTEM_PROMPT,
+            task="TASK: Review the following contract-related request.",
+            prior=prior,
+            query=query,
+            instructions="Provide Findings, Risks and Recommendations.",
+            context=context,
         )
         log_event("agent.call", task_id=task_id, agent_id=self.agent_id, query=query[:120])
         analysis = call_llm(
             prompt,
-            system=SYSTEM_PROMPT,
+            system=system,
             temperature=0.1,
             max_tokens=1024,
         )

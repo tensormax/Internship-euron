@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
+from langchain_core.prompts import ChatPromptTemplate
+
 from app.api.schemas import AgentResponse, MemoryRecord
 from app.core.logging import log_event
 from app.memory.store import MemoryStore
@@ -13,6 +15,22 @@ from app.memory.store import MemoryStore
 # a workflow can read earlier findings without extending the two-method
 # MemoryStore interface.
 SHARED_CONTEXT_AGENT = "workflow"
+
+# LangChain owns prompt assembly; the rendered messages still go through the
+# existing call_llm wrapper so retry, key fallback and tracing are unchanged.
+_AGENT_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
+    [
+        ("system", "{system_prompt}"),
+        (
+            "human",
+            "{task}\n"
+            "PRIOR FINDINGS:\n{prior}\n\n"
+            "{document_section}"
+            "{request_label}\n{query}\n\n"
+            "{instructions}",
+        ),
+    ]
+)
 
 
 class LegalAgent(ABC):
@@ -75,6 +93,35 @@ class LegalAgent(ABC):
         if len(text) > limit:
             text = text[:limit] + "\n[...attached document truncated for this prompt...]"
         return f"ATTACHED DOCUMENT TEXT:\n{text}\n"
+
+    @classmethod
+    def build_prompt(
+        cls,
+        *,
+        system_prompt: str,
+        task: str,
+        prior: str,
+        query: str,
+        instructions: str,
+        context: dict[str, Any],
+        request_label: str = "REQUEST:",
+    ) -> tuple[str, str]:
+        """Render the shared agent prompt through LangChain.
+
+        Returns ``(system, prompt)`` so callers keep passing the same two
+        values to ``call_llm``; only the assembly is delegated to LangChain.
+        """
+
+        messages = _AGENT_PROMPT_TEMPLATE.format_messages(
+            system_prompt=system_prompt,
+            task=task,
+            prior=prior,
+            document_section=cls.document_section(context),
+            request_label=request_label,
+            query=query,
+            instructions=instructions,
+        )
+        return str(messages[0].content), str(messages[1].content)
 
     # --- memory helpers ---------------------------------------------------
     def _load_memory(self, conversation_id: str) -> list[MemoryRecord]:
