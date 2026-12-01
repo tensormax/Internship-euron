@@ -25,7 +25,7 @@ tenacity==9.2.1              # retry / exponential backoff
 # Memory backends
 redis==8.2.0
 sqlalchemy[asyncio]==2.1.9
-greenlet==3.2.5
+greenlet==3.5.6
 psycopg[binary]==3.3.9
 faiss-cpu==1.16.0            # optional vector memory
 numpy==2.5.5
