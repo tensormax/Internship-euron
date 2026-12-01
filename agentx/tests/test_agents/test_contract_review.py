@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.agents.case_analysis import CaseAnalysisAgent
 from app.agents.contract_review import ContractReviewAgent
 from app.agents.registry import AgentManager
@@ -25,16 +27,38 @@ def test_process_input_returns_well_formed_response(manager, mock_llm):
     assert response.output_data["needs_risk_analysis"] is True
 
 
-def test_agent_recalls_prior_context_for_same_conversation(manager, mock_llm):
-    agent: ContractReviewAgent = manager.get_agent("contract_review")
-    context = {"task_id": "t-2", "conversation_id": "c-2", "query": "Review clause 4"}
+@pytest.mark.parametrize("agent_id", ["contract_review", "case_analysis", "risk_analysis"])
+def test_every_agent_returns_response_and_recalls_prior_context(
+    manager, mock_llm, agent_id
+):
+    agent = manager.get_agent(agent_id)
+    context = {
+        "task_id": f"t-{agent_id}",
+        "conversation_id": f"c-{agent_id}",
+        "query": "Review clause 4",
+    }
 
     first = agent.process_input(context)
     second = agent.process_input(context)
 
+    assert first.task_id == context["task_id"]
+    assert first.status == "complete"
+    assert first.errors == []
+    assert first.output_data["agent"] == agent_id
     assert first.output_data["used_prior_context"] is False
     assert second.output_data["used_prior_context"] is True
-    assert len(agent._load_memory("c-2")) == 2
+    assert len(agent._load_memory(context["conversation_id"])) == 2
+
+
+@pytest.mark.parametrize("term", ["indemnify", "liability"])
+def test_contract_review_flags_high_risk_terms(manager, mock_llm, term):
+    agent: ContractReviewAgent = manager.get_agent("contract_review")
+    response = agent.process_input(
+        {"task_id": "t-risk-term", "query": f"Review the clause covering {term}"}
+    )
+
+    assert response.output_data["needs_risk_analysis"] is True
+    assert term in response.output_data["high_risk_indicators"]
 
 
 def test_fallback_is_reported_not_crashing(manager, monkeypatch):
