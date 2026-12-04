@@ -1,13 +1,15 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   Activity, AlignLeft, ArrowUp, Bookmark, Check, ChevronDown, ChevronLeft,
-  Copy, FileSearch, FileText, LayoutGrid, Menu, MessageSquareText, Paperclip,
+  Copy, FileSearch, FileText, LayoutGrid, LogOut, Menu, MessageSquareText, Paperclip,
   Plus, Scale, ShieldCheck, Sparkles, X,
 } from 'lucide-react'
+import { getCurrentUser, getInitials, logOut, type StoredUser } from '@/lib/auth'
 
 type Conversation = {
   id: string
@@ -37,6 +39,7 @@ type TaskResponse = {
   task_id: string
   status: string
   conversation_id?: string | null
+  output_data?: Record<string, unknown> | null
   document?: DocumentInfo | null
 }
 
@@ -101,7 +104,14 @@ function IconButton({ label, children, onClick, className = '' }: { label: strin
   return <button type="button" title={label} aria-label={label} onClick={onClick} className={`icon-button ${className}`}>{children}</button>
 }
 
+function isHistoryUnavailable(error: unknown) {
+  return error instanceof Error && /chat history is not configured/i.test(error.message)
+}
+
 export function Workspace() {
+  const router = useRouter()
+  const [user, setUser] = useState<StoredUser | null>(null)
+  const [showUserMenu, setShowUserMenu] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [message, setMessage] = useState('')
   const [attachment, setAttachment] = useState<StagedAttachment | null>(null)
@@ -112,15 +122,47 @@ export function Workspace() {
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [historyAvailable, setHistoryAvailable] = useState<boolean | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const promptInput = useRef<HTMLTextAreaElement>(null)
   const inFlight = useRef(false)
+  const userMenuRef = useRef<HTMLDivElement>(null)
+  const localConversationId = useRef(`local-${Date.now()}`)
+
+  useEffect(() => {
+    setUser(getCurrentUser())
+  }, [])
+
+  useEffect(() => {
+    if (!showUserMenu) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!userMenuRef.current?.contains(event.target as Node)) {
+        setShowUserMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    return () => document.removeEventListener('mousedown', handlePointerDown)
+  }, [showUserMenu])
+
+  const initials = getInitials(user?.name || 'User')
+  const displayName = user?.name || 'User'
+  const displayEmail = user?.email || ''
+
+  const handleLogout = () => {
+    logOut()
+    router.replace('/login')
+  }
 
   const loadMessages = useCallback(async (conversationId: string) => {
     try {
       const rows = await apiFetch<ChatMessage[]>(`/conversations/${conversationId}/messages`)
       setMessages(rows)
-    } catch {
+      setHistoryAvailable(true)
+    } catch (err) {
+      if (isHistoryUnavailable(err)) {
+        setHistoryAvailable(false)
+        return
+      }
       setMessages([])
     }
   }, [])
@@ -128,7 +170,11 @@ export function Workspace() {
   const refreshConversations = useCallback(async () => {
     try {
       setConversations(await apiFetch<Conversation[]>('/conversations'))
-    } catch {
+      setHistoryAvailable(true)
+    } catch (err) {
+      if (isHistoryUnavailable(err)) {
+        setHistoryAvailable(false)
+      }
       // History may be disabled; the rest of the workspace still works.
     }
   }, [])
@@ -155,19 +201,32 @@ export function Workspace() {
     setAttachment(null)
     setError('')
     setSaved(false)
+    setCopied(false)
+    localConversationId.current = `local-${Date.now()}`
+    requestAnimationFrame(() => promptInput.current?.focus())
   }
 
-  const ensureConversation = useCallback(async (): Promise<string> => {
+  const ensureConversation = useCallback(async (): Promise<string | null> => {
+    if (historyAvailable === false) return null
     if (activeConversationId) return activeConversationId
-    const created = await apiJson<Conversation>('/conversations', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
-    setConversations(previous => [created, ...previous.filter(item => item.id !== created.id)])
-    setActiveConversationId(created.id)
-    setMessages([])
-    return created.id
-  }, [activeConversationId])
+    try {
+      const created = await apiJson<Conversation>('/conversations', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      setHistoryAvailable(true)
+      setConversations(previous => [created, ...previous.filter(item => item.id !== created.id)])
+      setActiveConversationId(created.id)
+      setMessages([])
+      return created.id
+    } catch (err) {
+      if (isHistoryUnavailable(err)) {
+        setHistoryAvailable(false)
+        return null
+      }
+      throw err
+    }
+  }, [activeConversationId, historyAvailable])
 
   const waitForTask = async (taskId: string) => {
     for (let attempt = 0; attempt < 300; attempt += 1) {
@@ -197,15 +256,32 @@ export function Workspace() {
     setError('')
     const previousMessage = message
     setMessage('')
+    const localConversation = activeConversationId || localConversationId.current
+    const userMessage: ChatMessage = {
+      id: `local-user-${Date.now()}`,
+      conversation_id: localConversation,
+      role: 'user',
+      content: text || (staged ? `Analyze the attached document: ${staged.filename}` : ''),
+      attachments: staged ? { filename: staged.filename } : {},
+      agent_trace: {},
+      created_at: new Date().toISOString(),
+    }
+    const historyWasAvailable = historyAvailable !== false
     try {
       const conversationId = await ensureConversation()
+      const useServerHistory = historyAvailable !== false && conversationId !== null
+
+      if (!useServerHistory) {
+        setMessages(previous => [...previous, userMessage])
+      }
+
       let submitted: TaskResponse
       if (staged) {
         setAttachment(current => current?.file === staged.file ? { ...current, status: 'extracting' } : current)
         const form = new FormData()
         form.append('file', staged.file)
         if (text) form.append('query', text)
-        form.append('conversation_id', conversationId)
+        if (useServerHistory && conversationId) form.append('conversation_id', conversationId)
         submitted = await apiFetch<TaskResponse>('/tasks/upload', {
           method: 'POST',
           body: form,
@@ -218,22 +294,50 @@ export function Workspace() {
           charCount: submitted.document?.char_count ?? current.charCount,
         } : current)
       } else {
+        const payload: Record<string, unknown> = {
+          input_data: { query: text },
+        }
+        if (useServerHistory && conversationId) payload.conversation_id = conversationId
         submitted = await apiJson<TaskResponse>('/tasks', {
           method: 'POST',
-          body: JSON.stringify({
-            conversation_id: conversationId,
-            input_data: { query: text },
-          }),
+          body: JSON.stringify(payload),
         })
       }
-      await loadMessages(conversationId)
-      await waitForTask(submitted.task_id)
-      await loadMessages(conversationId)
-      await refreshConversations()
+
+      if (useServerHistory && conversationId) {
+        await loadMessages(conversationId)
+      }
+
+      const result = await waitForTask(submitted.task_id)
+
+      if (useServerHistory && conversationId) {
+        await loadMessages(conversationId)
+        await refreshConversations()
+      } else {
+        const output = (result.output_data || {}) as Record<string, unknown>
+        const finalAnswer = typeof output.final_answer === 'string'
+          ? output.final_answer
+          : result.status === 'failed'
+            ? 'The workflow failed. Please try again.'
+            : 'No answer was returned.'
+        const assistantMessage: ChatMessage = {
+          id: `local-assistant-${Date.now()}`,
+          conversation_id: localConversation,
+          role: 'assistant',
+          content: finalAnswer,
+          attachments: {},
+          agent_trace: { output_data: output },
+          created_at: new Date().toISOString(),
+        }
+        setMessages(previous => [...previous, assistantMessage])
+      }
       setAttachment(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not submit the request.')
       setMessage(previousMessage)
+      if (historyAvailable === false && !historyWasAvailable) {
+        setMessages(previous => previous.filter(item => item.id !== userMessage.id))
+      }
       setAttachment(current => current?.status === 'extracting' ? { ...current, status: 'selected' } : current)
     } finally {
       inFlight.current = false
@@ -258,12 +362,50 @@ export function Workspace() {
           {conversations.map(conversation => <button className={`recent-item ${activeConversationId === conversation.id ? 'selected' : ''}`} key={conversation.id} type="button" onClick={async () => { setActiveConversationId(conversation.id); await loadMessages(conversation.id) }}><MessageSquareText size={14} /><span>{conversation.title}</span></button>)}
           {conversations.length === 0 && <button className="recent-item" type="button" onClick={resetConversation}><MessageSquareText size={14} /><span>No conversations yet</span></button>}
         </div>
+        <div className="profile-row">
+          <div className="avatar" title={displayName}>{initials}</div>
+          <div className="profile-info">
+            <strong>{displayName}</strong>
+            {displayEmail && <small>{displayEmail}</small>}
+          </div>
+          <button type="button" className="sidebar-logout" aria-label="Log out" title="Log out" onClick={handleLogout}>
+            <LogOut size={15} />
+          </button>
+        </div>
       </aside>}
 
       <main className="main-panel">
         <header className="topbar">
           <div className="topbar-left">{!sidebarOpen && <IconButton label="Expand sidebar" onClick={() => setSidebarOpen(true)}><Menu size={17} /></IconButton>}<div className="breadcrumb"><strong>AI Workspace</strong></div></div>
-          <div className="topbar-actions"><span className="secure-label"><ShieldCheck size={13} /> PRIVILEGED & CONFIDENTIAL</span><span className="topbar-divider" /><div className="top-avatar">JL</div></div>
+          <div className="topbar-actions">
+            <span className="secure-label"><ShieldCheck size={13} /> PRIVILEGED & CONFIDENTIAL</span>
+            <span className="topbar-divider" />
+            <div className="user-menu-wrap" ref={userMenuRef}>
+              <button
+                type="button"
+                className="top-avatar user-avatar-button"
+                aria-label="Open user menu"
+                aria-haspopup="menu"
+                aria-expanded={showUserMenu}
+                onClick={() => setShowUserMenu(value => !value)}
+                title={displayName}
+              >
+                {initials}
+              </button>
+              {showUserMenu && (
+                <div className="user-menu" role="menu">
+                  <div className="user-menu-header">
+                    <strong>{displayName}</strong>
+                    {displayEmail && <small>{displayEmail}</small>}
+                  </div>
+                  <button type="button" className="user-menu-item" role="menuitem" onClick={handleLogout}>
+                    <LogOut size={14} />
+                    <span>Log out</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </header>
 
         <section className="workspace-view">
@@ -275,7 +417,7 @@ export function Workspace() {
             </div> : <div className="chat-thread">
               {messages.map(item => item.role === 'user' ? (
                 <div className="user-message" key={item.id}>
-                  <div className="top-avatar">JL</div>
+                  <div className="top-avatar" title={displayName}>{initials}</div>
                   <div>
                     <span className="message-label">YOU</span>
                     <p>{item.content}</p>
