@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# psycopg async does not support Windows' default Proactor event loop.
+if sys.platform == "win32":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    except Exception:
+        pass
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import RedirectResponse

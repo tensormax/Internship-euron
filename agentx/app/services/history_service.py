@@ -6,6 +6,7 @@ disabled and existing task endpoints continue to work exactly as before.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -54,25 +55,37 @@ class HistoryService:
 
     def __init__(self, dsn: str | None = None, engine: AsyncEngine | None = None) -> None:
         self.enabled = bool(dsn or engine)
-        self._engine: AsyncEngine | None = engine or (
-            create_async_engine(_normalize_dsn(dsn), pool_pre_ping=True) if dsn else None
-        )
+        self._engine: AsyncEngine | None = engine
+        if self._engine is None and dsn:
+            self._engine = create_async_engine(
+                _normalize_dsn(dsn),
+                pool_pre_ping=True,
+                pool_size=5,
+                max_overflow=5,
+                connect_args={"connect_timeout": 5},
+            )
         self._sessions: async_sessionmaker[AsyncSession] | None = (
             async_sessionmaker(self._engine, expire_on_commit=False) if self._engine else None
         )
 
     async def initialize(self) -> bool:
-        """Create tables when history is enabled; never fail app startup."""
+        """Create tables when history is enabled; never fail or hang app startup."""
 
         if not self.enabled or self._engine is None:
             return False
         try:
-            async with self._engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
+            async with asyncio.timeout(8):
+                async with self._engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
             logger.info("chat history tables ready")
             return True
-        except SQLAlchemyError as exc:
+        except (SQLAlchemyError, TimeoutError, OSError) as exc:
             self.enabled = False
+            try:
+                await self._engine.dispose()
+            except Exception:
+                pass
+            self._sessions = None
             logger.warning("chat history disabled; could not initialise Postgres: %s", exc)
             return False
 
